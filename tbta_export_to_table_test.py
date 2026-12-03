@@ -1,223 +1,220 @@
+import tempfile
 import unittest
+import unittest.mock
 from pathlib import Path
-from tbta_export_to_table import *
+from unicodedata import normalize
 
-# TODO redo tests
+from docx import Document
+from docx.shared import RGBColor
 
-def setup_params(file_name, split=False, notes=False, compare=False):
-    file_path = Path('./test/' + file_name)
+from tbta_export_to_table import (VERSE_REF, VERSE_TEXT, PARAM_COMPARE, PARAM_NOTES_COLUMN, PARAM_OUTPUT_PATH,
+                                  calculate_columns, compare_text, export_table, import_text, split_verse_sentences)
+
+TEST_DOCS = Path(__file__).parent / 'test_docs' / 'export_to_word'
+
+TWO_LANGUAGES = '''Genesis 44:1
+English: Title: Joseph's cup. Then Joseph spoke. Joseph told him, “Fill the bags.”
+Ibwe: Judul: Cangkir Yusup. Lalu Yusup bapandir.
+
+Genesis 44:2
+English:
+Ibwe: Lalu buati ja ikam cangkirku.
+'''
+
+
+def nfc(text: str):
+    # The Gichuka test file writes letters like 'ĩ' as 'i' plus a combining tilde, so normalize before comparing
+    return normalize('NFC', text)
+
+
+def find_verse(verses, ref):
+    return next(verse[VERSE_TEXT] for verse in verses if verse[VERSE_REF] == ref)
+
+
+def make_params(output_path: Path, notes=False, compare=False):
     return {
-        PARAM_INPUT_PATH: file_path,
-        PARAM_OUTPUT_PATH: file_path.with_name(f'{file_path.stem}.docx'),
-        PARAM_SPLIT_SENTENCES: split,
+        PARAM_OUTPUT_PATH: output_path,
         PARAM_NOTES_COLUMN: notes,
-        PARAM_COMPARE: compare,   #TODO test compare functionality
+        PARAM_COMPARE: compare,
     }
 
 
-class VerseTestCase(unittest.TestCase):
+class TempDirTestCase(unittest.TestCase):
 
-    def findVerse(self, verses, ref):
-        for verse in verses:
-            if verse[VERSE_REF] == ref:
-                return verse[VERSE_TEXT]
+    def setUp(self):
+        temp_dir = tempfile.TemporaryDirectory()
+        self.addCleanup(temp_dir.cleanup)
+        self.temp_dir = Path(temp_dir.name)
 
-    # def assertRefEqual(self, verse, expected):
-    #     self.assertEqual(expected, verse[VERSE_REF])
+    def import_snippet(self, text: str):
+        path = self.temp_dir / 'snippet.txt'
+        path.write_text(text, encoding='utf-8-sig')
+        return import_text(path)
 
-    def assertVerseEqual(self, text, ref, expected):
-        self.assertEqual(expected, text, f'{ref} not as expected')
-
-    def assertVerseEmpty(self, verse, lang_index):
-        self.assertEqual('', verse[VERSE_TEXT][lang_index], f'{verse[VERSE_REF]} should be empty')
-
-    def assertVerseNotEmpty(self, verse, lang_index):
-        self.assertNotEqual('', verse[VERSE_TEXT][lang_index], f'{verse[VERSE_REF]} should not be empty')
-
-    def assertVerseStartswith(self, verse, lang_index, expected):
-        self.assertTrue(verse[VERSE_TEXT][lang_index].startswith(expected), f'{verse[VERSE_REF]} not as expected')
-
-    def assertVerseEndswith(self, verse, lang_index, expected):
-        self.assertTrue(verse[VERSE_TEXT][lang_index].endswith(expected), f'{verse[VERSE_REF]} not as expected')
-
-    def assertContains(self, text, expected):
-        self.assertTrue(expected in text)
+    def export_and_read_table(self, verses, language_names, **param_flags):
+        output_path = self.temp_dir / 'output.docx'
+        self.assertTrue(export_table(verses, language_names, make_params(output_path, **param_flags)))
+        return Document(str(output_path)).tables[0]
 
 
-class TestTwoLanguagesSimple(VerseTestCase):
+class TestImport(TempDirTestCase):
 
-    def test_all_english_all_target(self):
-        params = setup_params('Ruth 1 w English.txt')
-        (verses, language_names) = import_for_table(params)
+    def test_snippet(self):
+        verses, language_names = self.import_snippet(TWO_LANGUAGES)
+        self.assertEqual(language_names, ['English', 'Ibwe'])
+        self.assertEqual([verse[VERSE_REF] for verse in verses], ['Genesis 44:1', 'Genesis 44:2'])
+        self.assertEqual(find_verse(verses, 'Genesis 44:1')['Ibwe'], 'Judul: Cangkir Yusup. Lalu Yusup bapandir.')
 
-        self.assertListEqual(['English', 'Gichuka'], language_names)
+    def test_text_containing_colon_keeps_whole_text(self):
+        verses, _ = self.import_snippet(TWO_LANGUAGES)
+        self.assertEqual(find_verse(verses, 'Genesis 44:1')['English'], 'Title: Joseph\'s cup. Then Joseph spoke. Joseph told him, “Fill the bags.”')
 
-        self.assertIsNotNone(verses)
-        self.assertEqual(22, len(verses))
+    def test_empty_text(self):
+        verses, _ = self.import_snippet(TWO_LANGUAGES)
+        self.assertEqual(find_verse(verses, 'Genesis 44:2'), {'English': '', 'Ibwe': 'Lalu buati ja ikam cangkirku.'})
 
-        (_, target) = self.findVerse(verses, 'Ruth 1:1')
-        self.assertStartswith(target, "Title: Erimereki na Naomi kuuma Bethireemu kũthiĩ Moabu. Rĩrĩa aciirithania ma-thaga Iciraeri")
-        self.assertContains(target, 'Footnote')
+    def test_gichuka_differences(self):
+        verses, language_names = import_text(TEST_DOCS / 'Gichuka Differences.txt')
+        self.assertEqual(language_names, ['English', 'Old Gichuka', 'New Gichuka'])
+        self.assertEqual(len(verses), 30)
+        self.assertEqual(verses[0][VERSE_REF], 'Ruthu 1:1')
+        self.assertEqual(nfc(verses[-1][VERSE_REF]), nfc('Kĩambĩrĩria 5:30'))
+        # Every verse has all three languages
+        self.assertTrue(all(list(verse[VERSE_TEXT]) == language_names for verse in verses))
+        # Some English texts are empty
+        self.assertEqual(find_verse(verses, 'Nthumo 4:7')['English'], '')
+        self.assertTrue(find_verse(verses, 'Nthumo 4:7')['New Gichuka'])
 
-        verse = self.findVerse(verses, 'Ruth 1:10')
-        self.assertVerseEqual(verse, 0, "Then Naomi's daughters-in-law said to her, “We'll certainly go to your people with you.”")
-
-    def test_all_english_some_target(self):
-        params = setup_params('Genesis 1-2 Ibwe and English.txt')
-        (_, verses) = import_for_table(params)
-
-        self.assertIsNotNone(verses)
-        self.assertEqual(56, len(verses))
-
-        (english, target) = self.findVerse(verses, 'Genesis 1:21')
-        self.assertRefEqual(target, 'Genesis 1:21')
-        self.assertVerseEmpty(target)
-        self.assertVerseNotEmpty(english)
-
-    def test_some_english_some_target(self):
-        params = setup_params('Genesis 1-2 Ibwe and English both missing.txt')
-        (_, verses) = import_for_table(params)
-
-        self.assertIsNotNone(verses)
-        self.assertEqual(56, len(verses))
-
-        # both missing in 1:22
-        (english, target) = self.findVerse(verses, 'Genesis 1:22')
-        self.assertRefEqual(target, 'Genesis 1:22')
-        self.assertVerseEmpty(target)
-        self.assertVerseEmpty(english)
-
-        # only english missing in 2:5
-        (english, target) = self.findVerse(verses, 'Genesis 2:5')
-        self.assertRefEqual(target, 'Genesis 2:5')
-        self.assertVerseStartswith(target, "Title: Adam wan Hawa bagana di Eden. Pada jaman nang")
-        self.assertVerseEmpty(english)
-
-        # both present again in 2:22
-        (english, target) = self.findVerse(verses, 'Genesis 2:22')
-        self.assertRefEqual(target, 'Genesis 2:22')
-        self.assertVerseStartswith(target, "Lalu Allah Al Khalik maulah bibinian")
-        self.assertVerseStartswith(english, "Then the LORD God made a woman")
-
-    def test_some_target_some_other(self):
-        params = setup_params('Esther 1 w Tagalog.txt')
-        (_, verses) = import_for_table(params)
-
-        self.assertIsNotNone(verses)
-        self.assertEqual(22, len(verses))
-
-        # tagalog missing in 1:10
-        (target, tagalog) = self.findVerse(verses, 'Eciteri 1:10')
-        self.assertVerseNotEmpty(target)
-        self.assertVerseEmpty(tagalog)
-
-        # both missing in 1:12
-        (target, tagalog) = self.findVerse(verses, 'Eciteri 1:12')
-        self.assertVerseEmpty(target)
-        self.assertVerseEmpty(tagalog)
-
-        # target missing in 1:22
-        (target, tagalog) = self.findVerse(verses, 'Eciteri 1:22')
-        self.assertVerseEmpty(target)
-        self.assertVerseNotEmpty(tagalog)
-
-    def test_footnote_with_verse_ref(self):
-        params = setup_params('Matthew 4 Tagalog and English.txt', footnote='Talababa:')
-        (_, verses) = import_for_table(params)
-
-        self.assertIsNotNone(verses)
-        self.assertEqual(25, len(verses))
-
-        # footnote with verse reference is handled correctly
-        (english, tagalog) = self.findVerse(verses, 'Matthew 4:6')
-        self.assertVerseEndswith(tagalog, 'Talababa: Makita ninyong Mga Awit 91:11-12.')
-        self.assertVerseEndswith(english, 'Footnote: See Psalms 91:11-12.')
+    def test_ibwe_differences(self):
+        verses, language_names = import_text(TEST_DOCS / 'Ibwe Differences.txt')
+        self.assertEqual(language_names, ['English', 'Old Ibwe', 'New Ibwe'])
+        self.assertEqual(len(verses), 19)
+        self.assertEqual(verses[0][VERSE_REF], 'Markus 1:19')
+        self.assertEqual(verses[-1][VERSE_REF], 'Kajadian 13:1')
+        self.assertTrue(find_verse(verses, 'Markus 1:19')['English'].startswith('Then Jesus continued walking'))
 
 
-class TestThreeLanguagesSimple(VerseTestCase):
+class TestSplitSentences(TempDirTestCase):
 
-    def test_all_three(self):
-        params = setup_params('Esther 1 Triple.txt')
-        (_, verses) = import_for_table(params)
+    def test_split(self):
+        verses, _ = self.import_snippet(TWO_LANGUAGES)
+        rows = list(split_verse_sentences(verses))
+        self.assertEqual([row[VERSE_REF] for row in rows], [
+            'Genesis 44:1', 'Genesis 44:1:1', 'Genesis 44:1:2', 'Genesis 44:1:3',
+            'Genesis 44:2', 'Genesis 44:2:1',
+        ])
+        # The full verse comes first
+        self.assertEqual(rows[0][VERSE_TEXT], verses[0][VERSE_TEXT])
+        self.assertEqual(rows[1][VERSE_TEXT], {'English': 'Title: Joseph\'s cup.', 'Ibwe': 'Judul: Cangkir Yusup.'})
+        # Closing punctuation stays with its sentence
+        self.assertEqual(rows[3][VERSE_TEXT]['English'], 'Joseph told him, “Fill the bags.”')
 
-        self.assertIsNotNone(verses)
-        self.assertEqual(22, len(verses))
-
-        (english, target, third) = self.findVerse(verses, 'Esther 1:1')
-        self.assertVerseStartswith(english, "Title: King Xerxes")
-        self.assertRefEqual(target, 'Eciteri 1:1')
-        self.assertVerseStartswith(target, "Title: Cakceci akĩthũra")
-        self.assertRefEqual(third, 'Esther 1:1')
-        self.assertVerseStartswith(third, "Pamagat: Nagalit")
-
-        (_, target, third) = self.findVerse(verses, 'Esther 1:6')
-        self.assertVerseContains(target, 'Footnote:')
-        self.assertVerseStartswith(third, "Bago pumunta")
-
-        (english, target, third) = self.findVerse(verses, 'Esther 1:22')
-        self.assertVerseStartswith(english, "King Xerxes sent letters")
-        self.assertVerseStartswith(target, "Cakceci a-tũmire barũa")
-        self.assertVerseStartswith(third, "Nagpadala si Haring Xerxes")
-
-    def test_all_three_missing_some(self):
-        params = setup_params('Esther 1 Triple some missing.txt')
-        (_, verses) = import_for_table(params)
-
-        self.assertIsNotNone(verses)
-        self.assertEqual(22, len(verses))
-
-        # third language missing
-        (english, target, third) = self.findVerse(verses, 'Esther 1:1')
-        self.assertVerseStartswith(english, "Title: King Xerxes")
-        self.assertVerseStartswith(target, "Title: Cakceci akĩthũra")
-        self.assertVerseEmpty(third)
-
-        # english missing
-        (english, target, third) = self.findVerse(verses, 'Esther 1:4')
-        self.assertVerseEmpty(english)
-        self.assertVerseStartswith(target, "Kabinda ka ntukũ ĩgana")
-        self.assertVerseStartswith(third, "Sa loob ng 180 araw")
-
-        # target missing
-        (english, target, third) = self.findVerse(verses, 'Esther 1:5')
-        self.assertVerseStartswith(english, "After that feast ended")
-        self.assertVerseEmpty(target)
-        self.assertVerseStartswith(third, "Matapos ang pistang iyon")
-
-        # target and third missing
-        (english, target, third) = self.findVerse(verses, 'Esther 1:10')
-        self.assertVerseStartswith(english, "After seven days")
-        self.assertVerseEmpty(target)
-        self.assertVerseEmpty(third)
-
-        # all present again
-        (english, target, third) = self.findVerse(verses, 'Esther 1:11')
-        self.assertVerseStartswith(english, "Then King Xerxes")
-        self.assertVerseStartswith(target, "Cakceci a-thire")
-        self.assertVerseStartswith(third, "Pagkatapos")
+    def test_fewer_sentences_padded_with_empty_text(self):
+        verses, _ = self.import_snippet(TWO_LANGUAGES)
+        rows = list(split_verse_sentences(verses))
+        self.assertEqual(rows[3][VERSE_TEXT]['Ibwe'], '')
+        self.assertEqual(rows[5][VERSE_TEXT], {'English': '', 'Ibwe': 'Lalu buati ja ikam cangkirku.'})
 
 
-class TestTwoLanguagesSplitSentences(VerseTestCase):
+class TestCompare(unittest.TestCase):
 
-    def test_split_none_missing(self):
-        params = setup_params('Ruth 1 w English.txt', split=True)
-        (_, verses) = import_for_table(params)
+    def test_word_changed(self):
+        verses, _ = import_text(TEST_DOCS / 'Gichuka Differences.txt')
+        verse = find_verse(verses, 'Ruthu 2:9')
+        old_runs, new_runs = compare_text(verse['Old Gichuka'], verse['New Gichuka'])
 
-        self.assertIsNotNone(verses)
-        verses = list(verses)   # verses is returned as a generator but we need a list here
-        self.assertEqual(101, len(verses))
+        self.assertEqual([{**run, 'text': nfc(run['text'])} for run in old_runs if run.get('bold')],
+                         [{'text': nfc('matĩgakũbũrũrie'), 'bold': True, 'red': True}])
+        self.assertEqual([{**run, 'text': nfc(run['text'])} for run in new_runs if run.get('bold')],
+                         [{'text': nfc('matĩgakũrũthĩre ũntũ'), 'bold': True, 'red': True}])
+        # All the runs together make up the original text
+        self.assertEqual(''.join(run['text'] for run in old_runs), verse['Old Gichuka'])
+        self.assertEqual(''.join(run['text'] for run in new_runs), verse['New Gichuka'])
 
-        (_, target) = self.findVerse(verses, 'Ruth 1:1')
-        self.assertVerseNotEmpty(target)
-        self.assertVerseStartswith(target, "Title: Erimereki na Naomi kuuma Bethireemu kũthiĩ Moabu. Rĩrĩa aciirithania ma-thaga Iciraeri")
+    def test_words_added(self):
+        verses, _ = import_text(TEST_DOCS / 'Ibwe Differences.txt')
+        verse = find_verse(verses, 'Markus 1:19')
+        old_runs, new_runs = compare_text(verse['Old Ibwe'], verse['New Ibwe'])
 
-        (english, target) = self.findVerse(verses, 'Ruth 1:1:5')
-        self.assertRefEqual(target, 'Ruthu 1:1:5')
-        self.assertVerseStartswith(target, 'Footnote:')
-        self.assertVerseEmpty(english)
+        self.assertEqual([run for run in old_runs if run.get('bold')], [])
+        self.assertEqual([run['text'] for run in new_runs if run.get('bold')], ['tu ', 'tu '])
+        self.assertEqual(''.join(run['text'] for run in new_runs), verse['New Ibwe'])
 
-        (english, _) = self.findVerse(verses, 'Ruth 1:21:5')
-        self.assertVerseNotEmpty(english)
+    def test_no_changes(self):
+        old_runs, new_runs = compare_text('Same text.', 'Same text.')
+        self.assertEqual(old_runs, [{'text': 'Same text.'}])
+        self.assertEqual(new_runs, [{'text': 'Same text.'}])
+
+
+class TestColumns(unittest.TestCase):
+
+    def test_one_language(self):
+        self.assertEqual(calculate_columns(['English'], {PARAM_NOTES_COLUMN: False}), (['Verse', 'English'], [3, 15]))
+
+    def test_two_languages(self):
+        self.assertEqual(calculate_columns(['English', 'Ibwe'], {PARAM_NOTES_COLUMN: False}), (['Verse', 'English', 'Ibwe'], [3, 10, 10]))
+
+    def test_two_languages_with_notes(self):
+        self.assertEqual(calculate_columns(['English', 'Ibwe'], {PARAM_NOTES_COLUMN: True}), (['Verse', 'English', 'Ibwe', 'Notes'], [3, 8.5, 8.5, 4]))
+
+    def test_three_languages(self):
+        self.assertEqual(calculate_columns(['English', 'Old', 'New'], {PARAM_NOTES_COLUMN: False}), (['Verse', 'English', 'Old', 'New'], [3, 7, 7, 7]))
+
+    def test_three_languages_with_notes(self):
+        self.assertEqual(calculate_columns(['English', 'Old', 'New'], {PARAM_NOTES_COLUMN: True}), (['Verse', 'English', 'Old', 'New', 'Notes'], [2.5, 6, 6, 6, 3]))
+
+
+class TestExportTable(TempDirTestCase):
+
+    def test_two_languages(self):
+        verses, language_names = self.import_snippet(TWO_LANGUAGES)
+        table = self.export_and_read_table(verses, language_names)
+
+        self.assertEqual(len(table.rows), 3)
+        self.assertEqual([cell.text for cell in table.rows[0].cells], ['Verse', 'English', 'Ibwe'])
+        self.assertEqual([cell.text for cell in table.rows[2].cells], ['Genesis 44:2', '', 'Lalu buati ja ikam cangkirku.'])
+        self.assertTrue(all(run.bold for run in table.rows[0].cells[1].paragraphs[0].runs))
+
+    def test_notes_column(self):
+        verses, language_names = self.import_snippet(TWO_LANGUAGES)
+        table = self.export_and_read_table(verses, language_names, notes=True)
+
+        self.assertEqual([cell.text for cell in table.rows[0].cells], ['Verse', 'English', 'Ibwe', 'Notes'])
+        self.assertEqual(table.rows[1].cells[3].text, '')
+
+    def test_split_sentences(self):
+        verses, language_names = self.import_snippet(TWO_LANGUAGES)
+        table = self.export_and_read_table(split_verse_sentences(verses), language_names)
+
+        self.assertEqual([row.cells[0].text for row in table.rows], [
+            'Verse', 'Genesis 44:1', 'Genesis 44:1:1', 'Genesis 44:1:2', 'Genesis 44:1:3', 'Genesis 44:2', 'Genesis 44:2:1',
+        ])
+
+    def test_compare(self):
+        verses, language_names = import_text(TEST_DOCS / 'Gichuka Differences.txt')
+        table = self.export_and_read_table(verses, language_names, compare=True)
+
+        self.assertEqual(len(table.rows), 31)
+        self.assertEqual([cell.text for cell in table.rows[0].cells], ['Verse', 'English', 'Old Gichuka', 'New Gichuka'])
+
+        row = next(row for row in table.rows if row.cells[0].text == 'Ruthu 2:9')
+        verse = find_verse(verses, 'Ruthu 2:9')
+        self.assertEqual(row.cells[2].text, verse['Old Gichuka'])
+        self.assertEqual(row.cells[3].text, verse['New Gichuka'])
+
+        changed_runs = [run for run in row.cells[3].paragraphs[0].runs if run.bold]
+        self.assertEqual([nfc(run.text) for run in changed_runs], [nfc('matĩgakũrũthĩre ũntũ')])
+        self.assertEqual(changed_runs[0].font.color.rgb, RGBColor(0xFF, 0x00, 0x00))
+
+    def test_file_open_elsewhere(self):
+        # Saving to a path that can't be written to should fail gracefully rather than crash
+        verses, language_names = self.import_snippet(TWO_LANGUAGES)
+        output_dir = self.temp_dir / 'output.docx'
+        output_dir.mkdir()
+        with unittest.mock.patch('tbta_export_to_table.show_error') as show_error:
+            self.assertFalse(export_table(verses, language_names, make_params(output_dir)))
+        show_error.assert_called_once()
+
 
 if __name__ == '__main__':
     unittest.main()

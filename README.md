@@ -67,7 +67,7 @@ Note that this is not compatible with the -c mode.
 
 ### Compare
 
-TBTA can export text differences between old and new versions. This script compares the last two texts within the text file (typically 'Old X' and 'New X') using [difflib.SequenceMatcher.get_matching_blocks()](https://docs.python.org/3/library/difflib.html#difflib.SequenceMatcher.get_matching_blocks). The word-by-word differences become formatted in bold red text in the word document.
+TBTA can export text differences between old and new versions. This script compares the last two texts within the text file (typically 'Old X' and 'New X') using the word-by-word comparison in `tbta_find_differences.py`. The word-by-word differences become formatted in bold red text in the word document.
 
 Note that this is not compatible with the -s mode.
 
@@ -105,7 +105,7 @@ The two file paths are required, and the -m flag is optional.
 ```-m``` keeps the markers (paragraphs, headings, footnotes, etc.) as part of the verse text, so changes to those are tracked as well. Everything from one ```\v``` marker up to the next ```\v``` or ```\c``` marker is compared, so verses and footnotes don't need to start on a new line. Any headings or paragraph markers before a verse become part of the end of the previous verse, and text between a ```\c``` marker and its first verse is compared as verse 0 of that chapter.
 By default, each verse and footnote is expected to start on its own line, the footnote markers are removed, and each footnote is added to the verse in its ```\fr``` reference.
 
-To compare the two versions, this script uses [difflib.SequenceMatcher.get_matching_blocks()](https://docs.python.org/3/library/difflib.html#difflib.SequenceMatcher.get_matching_blocks) to do a word-by-word comparison. It also does its best to separate punctuation changes from word changes.
+To compare the two versions, this script uses the word-by-word comparison in `tbta_find_differences.py`. It also does its best to separate punctuation changes from word changes.
 
 ### Output File Format
 
@@ -121,14 +121,21 @@ Wan->
 
 # Development
 
-To run some of these scripts, the package python-docx must be installed, which can be done using ```pip install python-docx```. Go to https://python-docx.readthedocs.io/en/latest/index.html for the package documentation.
+To run some of these scripts, the package python-docx must be installed. Install it and the other dependencies with ```python -m pip install -r requirements.txt```. Go to https://python-docx.readthedocs.io/en/latest/index.html for the package documentation.
+
+To run all the unit tests:
+```
+python -m unittest discover -p "*_test.py"
+```
 
 # Distributing
 
-In order for TBTA to call these scripts, they each have to be made into a single-file executable. `pyinstaller` can be used, which is itself installed with `pip install pyinstaller`.
+In order for TBTA to call these scripts, they each have to be made into a single-file executable. `pyinstaller` can be used, which is installed with the other dependencies above.
 
-To create the executable, run:
+The GitHub workflow in `.github/workflows/main.yml` runs the tests and builds all the executables on every push to `main`. They can then be downloaded from the `tbta_export` artifact on the workflow run's page in the Actions tab. Artifacts expire after 90 days, so to rebuild without pushing a commit, use "Run workflow" on the workflow's page in the Actions tab.
+
+To create an executable locally, run:
 ```
-pyinstaller --onefile --noconsole "{script}.py"
+python -m PyInstaller --onefile --noconsole "{script}.py"
 ```
 Then take the resulting .exe file from the generated `dist/` folder.
