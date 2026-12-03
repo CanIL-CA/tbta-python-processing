@@ -97,6 +97,14 @@ The text file path is required, and the -n flag is optional.
 
 This script takes two Paratext-formatted sfm files and performs a diff of them, verse by verse. It compiles a list of each change, counting the number of occurrences and tracking the references. It then outputs a plain text file with this list in the format described below.
 
+The script is called from the command line with the following arguments:
+
+```tbta_analyze_edits.py -m "old_file.sfm" "new_file.sfm"```
+
+The two file paths are required, and the -m flag is optional.
+```-m``` keeps the markers (paragraphs, headings, footnotes, etc.) as part of the verse text, so changes to those are tracked as well. Everything from one ```\v``` marker up to the next ```\v``` or ```\c``` marker is compared, so verses and footnotes don't need to start on a new line. Any headings or paragraph markers before a verse become part of the end of the previous verse, and text between a ```\c``` marker and its first verse is compared as verse 0 of that chapter.
+By default, each verse and footnote is expected to start on its own line, the footnote markers are removed, and each footnote is added to the verse in its ```\fr``` reference.
+
 To compare the two versions, this script uses [difflib.SequenceMatcher.get_matching_blocks()](https://docs.python.org/3/library/difflib.html#difflib.SequenceMatcher.get_matching_blocks) to do a word-by-word comparison. It also does its best to separate punctuation changes from word changes.
 
 ### Output File Format
